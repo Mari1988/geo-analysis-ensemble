@@ -69,3 +69,6 @@ figures/reliability_heatmap.png
 # Test and log artifacts
 .pytest_cache/
 *.log
+
+# Scratch/working files (session notes, handoff docs, etc.) — not part of the project
+/tmp/
