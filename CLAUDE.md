@@ -84,6 +84,12 @@ analysis/plot_*.py           → figures/*.png
 - `run_google_mm.py` — TBR via `matched_markets`; deterministic (OLS)
 - `compute_att.py` — ATT normalization used by all tools; coverage always checked on level-scale CIs against true ATT from `Y_counterfactual`
 - `data_converters.py` — converts canonical long-format panels to each tool's required format
+- `run_diff_in_diff.py`, `run_panel_regression.py`, `run_synthetic_did.py` — CausalPy
+  DiD / Panel Regression / Synthetic DiD wrappers, each with dual OLS+Bayesian posteriors
+  (SDID is Bayesian-only). Currently wired into
+  `notebooks/tool_comparison_walkthrough.ipynb` only — **not yet** part of the
+  `run_tools.py` full-study pipeline. See `geo_model_selection.MD` for full
+  per-method details and the status of that pipeline integration.
 
 **R tool wrappers** (called as subprocesses from `run_tools.py`):
 - `src/R/run_geolift.R` — Augmented SC + block conformal inference
@@ -98,6 +104,22 @@ analysis/plot_*.py           → figures/*.png
 **Crash recovery**: `run_tools.py` appends to `results/raw/results.jsonl` and checks completed `(scenario, effect_label, iteration, tool_label)` tuples on startup, so interrupted runs resume without re-running completed work.
 
 **CausalPy convergence gating**: `run_causalpy.py` checks rhat ≤ 1.01 and ESS ≥ 400/200 (bulk/tail), retrying with doubled draws and higher `target_accept` (up to `max_retries=2`) before marking a result as non-converged.
+
+**CausalPy Bayesian wrappers must standardize before fitting**: CausalPy's default
+PyMC priors (`beta ~ Normal(0, 50)`, `y_hat_sigma ~ HalfNormal(1)` for
+`pymc_models.LinearRegression`; similar unit-scale-assuming priors on
+`omega0`/`lambda0`/`sigma_omega`/`sigma_lambda` for
+`SyntheticDifferenceInDifferencesWeightFitter`) assume roughly unit-scale data. On
+this study's raw sales-scale `Y` (hundreds–thousands), these priors shrink Bayesian
+point estimates toward zero — confirmed as a real bug in the DiD/Panel
+Regression/SDID wrappers (e.g. a true ATT ≈300 reported as ≈34). Every Bayesian
+CausalPy wrapper must standardize its response using **pre-treatment-only**
+mean/std before fitting, then rescale posterior samples back to level scale by
+multiplying by that std (never add the mean back — treatment-effect estimates are
+contrasts, invariant to additive shifts). `run_causalpy.py` (lines ~69-75/190-192)
+was the original pattern; `run_diff_in_diff.py`, `run_panel_regression.py`, and
+`run_synthetic_did.py` now follow it too. OLS backends are scale-invariant and
+don't need this. Any new CausalPy Bayesian wrapper must do the same.
 
 **Tool config**: `config/tools.yaml` — all tools equalized at 95% confidence; hyperparameters documented there. Single source of truth for tool versions, hyperparameters, and inference settings.
 
@@ -124,7 +146,10 @@ Any change to metric computation must be validated by running `make eval` agains
 `notebooks/tool_comparison_walkthrough.ipynb` draws one sample panel per scenario
 (via a Python-ported DGP in `src/python/panel_dgp.py`, not the R pipeline) and runs
 each geo-experiment method on it, for building intuition about how each method
-behaves per scenario — as opposed to the main study's 1,000-iteration runs.
+behaves per scenario — as opposed to the main study's 1,000-iteration runs. It
+currently covers 7 methods: GeoLift, Google Matched Markets, CausalImpact, and
+CausalPy's DiD / Panel Regression / Synthetic DiD (the latter three added most
+recently — see `geo_model_selection.MD`'s "Scope today" and per-method sections).
 
 **See `geo_model_selection.MD` for full implementation details** (per-method
 wrapper/config references, the common result schema, and a checklist for adding

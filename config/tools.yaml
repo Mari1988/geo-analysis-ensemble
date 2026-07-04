@@ -45,6 +45,101 @@ geolift:
   call_via: "subprocess"
   script: "src/R/run_geolift.R"
 
+diff_in_diff:
+  version: "causalpy (git d513de3+, pymc-labs/CausalPy@main)"
+  method: "Difference-in-Differences, 2-period (OLS + Bayesian dual posterior)"
+  formula: "y ~ 1 + group*post_treatment"
+  time_variable_name: "t"
+  group_variable_name: "group"
+  post_treatment_variable_name: "post_treatment"
+  posteriors: [ols, bayes]
+  inference:
+    hdi_prob: 0.95
+    alpha: 0.05
+  sampler:
+    chains: 4
+    draws: 1000
+    warmup: 1000
+    target_accept: 0.90
+  convergence:
+    rhat_pass: 1.01
+    rhat_rerun: 1.05
+    ess_bulk_min: 400
+    ess_tail_min: 200
+  retry:
+    max_retries: 2
+    rerun_draws_multiplier: 2
+    rerun_target_accept: 0.99
+
+panel_regression:
+  version: "causalpy (git d513de3+, pymc-labs/CausalPy@main)"
+  method: "Panel Regression, two-way FE via dummies (OLS + Bayesian dual posterior)"
+  formula: "Y ~ C(geo) + C(date) + treatment"
+  unit_fe_variable: "geo"
+  time_fe_variable: "date"
+  fe_method: "dummies"
+  posteriors: [ols, bayes]
+  inference:
+    hdi_prob: 0.95
+    alpha: 0.05
+  sampler:
+    chains: 4
+    draws: 1000
+    warmup: 1000
+    target_accept: 0.90
+  convergence:
+    rhat_pass: 1.01
+    rhat_rerun: 1.05
+    ess_bulk_min: 400
+    ess_tail_min: 200
+  retry:
+    max_retries: 2
+    rerun_draws_multiplier: 2
+    rerun_target_accept: 0.99
+
+synthetic_did:
+  version: "causalpy (git d513de3+, pymc-labs/CausalPy@main)"
+  method: "Synthetic Difference-in-Differences (Bayesian-only; OLS unimplemented upstream)"
+  # Note: the unit+time weight-simplex posterior (omega/lambda) has a funnel-like
+  # geometry that hits max tree depth and shows poor rhat/ESS on this study's panel
+  # sizes (~20 control geos x 100 days) regardless of target_accept — raising
+  # target_accept to 0.95 cut divergences from 420 to 3 but rhat/ESS stayed bad
+  # (rhat=2.15, ess=5), so retries don't reliably fix it. draws/warmup are kept
+  # lower than causalpy's SC config and retries capped at 1 to bound worst-case
+  # runtime; non-convergence is recorded via `converged=False` and diagnostics
+  # rather than chased with expensive retries.
+  #
+  # Follow-up: run_synthetic_did.py previously fit on raw sales-scale data,
+  # which independently mismatched the HalfNormal(1)/Normal(0,5) priors on
+  # sigma_omega/sigma_lambda/omega0/lambda0 (see
+  # SyntheticDifferenceInDifferencesWeightFitter.priors_from_data in
+  # causalpy/pymc_models.py) and biased tau_posterior (e.g. -42.76 vs a true
+  # ATT of 298.7). That's now fixed by standardizing wide_df per-column on
+  # pre-treatment stats before fitting, same as run_causalpy.py. Re-measured
+  # on an A1-shaped panel post-fix: divergences dropped from ~420 to ~25 and
+  # the point estimate landed close to truth (286 vs true 300), but rhat_max
+  # was still ~2.1 with all chains hitting max tree depth — so the funnel
+  # geometry above remains the primary non-convergence driver, scale was a
+  # compounding but not sole cause. Settings below are left as-is.
+  posteriors: [bayes]
+  inference:
+    hdi_prob: 0.95
+    alpha: 0.05
+  sampler:
+    chains: 4
+    draws: 500
+    warmup: 500
+    target_accept: 0.80
+  convergence:
+    rhat_pass: 1.01
+    rhat_rerun: 1.05
+    ess_bulk_min: 400
+    ess_tail_min: 200
+  retry:
+    max_retries: 1
+    rerun_draws_multiplier: 2
+    rerun_target_accept: 0.99
+
 causalimpact:
   version: "1.4.1"           # CRAN (originally pinned to 1.2.4, archived; 1.4.1 used for all results)
   method: "BSTS (local level + spike-and-slab regression)"

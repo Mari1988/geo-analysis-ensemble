@@ -14,7 +14,7 @@ Stack used in the Monte Carlo comparison study.
 
 | Tool | Version | Source |
 |------|---------|--------|
-| CausalPy | 0.8.0 | PyPI |
+| CausalPy | commit `d513de3` (post-0.8.0, `pymc-labs/CausalPy@main`) | GitHub, pinned commit — PyPI 0.8.0 lacks `PanelRegression` and `SyntheticDifferenceInDifferences` |
 | Google matched_markets (TBR) | commit `5e3cd95` | GitHub `google/matched_markets` |
 | GeoLift | commit `4d2afd4` | GitHub `facebookincubator/GeoLift` |
 | CausalImpact | 1.4.1 | CRAN |

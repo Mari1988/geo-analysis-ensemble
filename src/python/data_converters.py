@@ -78,6 +78,53 @@ def to_geolift_format(
     return gl_df
 
 
+def to_diff_in_diff_format(
+    df: pd.DataFrame,
+    treated_units: list[str],
+    treatment_start: int = 91,
+) -> pd.DataFrame:
+    """Convert to CausalPy DifferenceInDifferences format.
+
+    DifferenceInDifferences is a strict 2-period design (matches its own
+    bundled example dataset shape: group, t, unit, post_treatment, y), so
+    the daily panel is collapsed to one row per geo x {pre, post} period mean.
+
+    Returns: unit (int code), geo, group (0/1), t (0.0/1.0),
+    post_treatment (bool), y (period mean of Y).
+    """
+    d = df.copy()
+    d["period"] = (d["date"] >= treatment_start).astype(int)
+    agg = (
+        d.groupby(["geo", "period"])["Y"]
+        .mean()
+        .reset_index()
+        .rename(columns={"Y": "y"})
+    )
+    agg["unit"] = agg["geo"].astype("category").cat.codes
+    agg["group"] = agg["geo"].isin(treated_units).astype(int)
+    agg["t"] = agg["period"].astype(float)
+    agg["post_treatment"] = agg["period"].astype(bool)
+    return agg
+
+
+def to_panel_regression_format(
+    df: pd.DataFrame,
+    treated_units: list[str],
+    treatment_start: int = 91,
+) -> pd.DataFrame:
+    """Convert to CausalPy PanelRegression format.
+
+    Keeps the canonical long shape (geo, date, Y) and adds the binary
+    `treatment` column the formula needs: 1 for the treated geo(s) during
+    the post-treatment period, 0 elsewhere.
+    """
+    d = df[["geo", "date", "Y"]].copy()
+    d["treatment"] = (
+        d["geo"].isin(treated_units) & (d["date"] >= treatment_start)
+    ).astype(int)
+    return d
+
+
 def verify_data_identity(
     original: pd.DataFrame,
     causalpy_df: pd.DataFrame,

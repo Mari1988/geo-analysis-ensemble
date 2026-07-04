@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Monte Carlo simulation comparing geo-experiment tools"
 requires-python = ">=3.10"
 dependencies = [
-    "causalpy==0.8.0",
+    "causalpy @ git+https://github.com/pymc-labs/CausalPy.git@d513de333301a64d65bcb8ccb7863125ed67acc4",
     "pymc>=5.10",
     "arviz>=0.15",
     "matched-markets @ git+https://github.com/google/matched_markets.git",

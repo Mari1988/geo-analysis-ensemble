@@ -4,8 +4,10 @@ import pandas as pd
 
 from src.python.data_converters import (
     to_causalpy_format,
+    to_diff_in_diff_format,
     to_geolift_format,
     to_google_mm_format,
+    to_panel_regression_format,
 )
 
 
@@ -85,6 +87,48 @@ def test_causalpy_shape():
     assert "control_city" in wide.columns
 
 
+def test_diff_in_diff_format_shape():
+    """One row per geo x {pre, post} period mean; group/post_treatment correct."""
+    df, treated = _make_panel(treatment_start=3)
+    did = to_diff_in_diff_format(df, treated, treatment_start=3)
+
+    # 2 geos x 2 periods = 4 rows
+    assert len(did) == 4
+    assert set(did.columns) >= {"unit", "geo", "group", "t", "post_treatment", "y"}
+
+    treated_rows = did[did["geo"] == "treated_city"]
+    control_rows = did[did["geo"] == "control_city"]
+    assert (treated_rows["group"] == 1).all()
+    assert (control_rows["group"] == 0).all()
+
+    pre = did[~did["post_treatment"]]
+    post = did[did["post_treatment"]]
+    assert sorted(pre["t"].unique()) == [0.0]
+    assert sorted(post["t"].unique()) == [1.0]
+
+    # treated_city Y = 100+t for t in 1..4 -> pre mean=101.5, post mean=103.5
+    treated_pre_y = treated_rows[~treated_rows["post_treatment"]]["y"].iloc[0]
+    treated_post_y = treated_rows[treated_rows["post_treatment"]]["y"].iloc[0]
+    assert treated_pre_y == 101.5
+    assert treated_post_y == 103.5
+
+
+def test_panel_regression_format_treatment_column():
+    """treatment=1 only for the treated geo during the post-treatment period."""
+    df, treated = _make_panel(treatment_start=3)
+    panel = to_panel_regression_format(df, treated, treatment_start=3)
+
+    assert set(panel.columns) == {"geo", "date", "Y", "treatment"}
+
+    treated_pre = panel[(panel["geo"] == "treated_city") & (panel["date"] < 3)]
+    treated_post = panel[(panel["geo"] == "treated_city") & (panel["date"] >= 3)]
+    control = panel[panel["geo"] == "control_city"]
+
+    assert (treated_pre["treatment"] == 0).all()
+    assert (treated_post["treatment"] == 1).all()
+    assert (control["treatment"] == 0).all()
+
+
 if __name__ == "__main__":
     test_google_mm_period_boundary()
     test_google_mm_group_assignment()
@@ -92,4 +136,6 @@ if __name__ == "__main__":
     test_geolift_column_names()
     test_geolift_date_format()
     test_causalpy_shape()
+    test_diff_in_diff_format_shape()
+    test_panel_regression_format_treatment_column()
     print("All tests passed.")

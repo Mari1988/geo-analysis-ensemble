@@ -13,8 +13,11 @@ schema changes, update the corresponding section here.
 ## Scope today
 
 Implemented in the notebook: **GeoLift**, **Google Matched Markets (TBR)**,
-**CausalImpact (BSTS)**. CausalPy is excluded from this notebook for now (it's
-covered in the full study).
+**CausalImpact (BSTS)**, **Difference-in-Differences** (OLS + Bayesian),
+**Panel Regression** (OLS + Bayesian), **Synthetic Difference-in-Differences**
+(Bayesian only). CausalPy's Bayesian Synthetic Control is excluded from this
+notebook for now (it's covered in the full study; its longer runtime doesn't fit
+a single-draw walkthrough as naturally as the other CausalPy methods).
 
 ## Data generating process
 
@@ -100,6 +103,83 @@ into a common schema before comparison — see **Common result schema** below.
 - **Caveat**: same repo-root-relative-path issue as GeoLift; covered by the same
   `os.chdir(REPO_ROOT)` fix.
 
+### Difference-in-Differences (DiD) — 2-period, OLS + Bayesian
+
+- **Wrapper**: `run_diff_in_diff()` in `src/python/run_diff_in_diff.py`. Returns a list
+  of two `DiffInDiffResult` rows (`posterior_type` = `"ols"` or `"bayes"`).
+- **Mechanism**: `causalpy.experiments.diff_in_diff.DifferenceInDifferences` fit with
+  formula `"y ~ 1 + group*post_treatment"`. The daily panel is collapsed to one row per
+  geo x {pre, post} period mean first (`to_diff_in_diff_format()` in
+  `src/python/data_converters.py`), since DiD here is a strict 2-period design (matches
+  CausalPy's own bundled example dataset shape). OLS uses `sklearn.LinearRegression`
+  and reads CI/p-value from `result.effect_summary(alpha=...)`. Bayes uses
+  `causalpy.pymc_models.LinearRegression` and reads the HDI directly off
+  `result.causal_impact` via `arviz.hdi`.
+- **Config**: `config/tools.yaml → diff_in_diff` (`formula`, `time_variable_name`,
+  `group_variable_name`, `post_treatment_variable_name`, `posteriors: [ols, bayes]`,
+  `inference.hdi_prob: 0.95`, `inference.alpha: 0.05`, plus the same
+  `sampler`/`convergence`/`retry` structure as `causalpy`).
+- **Standardization**: the Bayes fit standardizes `y` using pre-period
+  (`post_treatment == False`) mean/std before fitting — CausalPy's default
+  `beta ~ Normal(0, 50)` prior otherwise shrinks the treatment effect toward zero
+  on raw sales-scale data (this was a real bug: true ATT ≈300 was reported as
+  ≈34 before the fix). `causal_impact` is rescaled back to level by multiplying
+  by `std_y` (no mean added back — it's a group×period contrast). OLS is
+  scale-invariant and untouched. See the "CausalPy Bayesian wrappers must
+  standardize before fitting" note in `CLAUDE.md`.
+
+### Panel Regression — two-way FE via dummies, OLS + Bayesian
+
+- **Wrapper**: `run_panel_regression()` in `src/python/run_panel_regression.py`.
+  Returns a list of two `PanelRegressionResult` rows.
+- **Mechanism**: `causalpy.experiments.panel_regression.PanelRegression` fit with
+  formula `"Y ~ C(geo) + C(date) + treatment"`, `fe_method="dummies"` (panel sizes in
+  this study — 9-49 control geos, 45-120 days — are small enough that dummy blow-up
+  isn't a concern). Data keeps the canonical long shape plus a binary `treatment`
+  column (`to_panel_regression_format()`). `PanelRegression.effect_summary()`
+  unconditionally raises `NotImplementedError` for this class, so extraction is
+  manual: OLS refits `statsmodels.OLS` on CausalPy's own design matrix
+  (`result.design["X"]`/`["y"]`) to get a CI/p-value for the `treatment` coefficient;
+  Bayes pulls the `treatment` coefficient's posterior samples out of
+  `result.model.idata.posterior["beta"]` (indexed via `result.labels`) and takes the HDI.
+- **Config**: `config/tools.yaml → panel_regression` (`formula`, `unit_fe_variable`,
+  `time_fe_variable`, `fe_method`, `posteriors: [ols, bayes]`, same
+  `inference`/`sampler`/`convergence`/`retry` structure as `causalpy`).
+- **Standardization**: same bug/fix as DiD above — the Bayes fit standardizes `Y`
+  using the `treatment == 0` rows' mean/std before fitting, and rescales the
+  `treatment` coefficient's posterior samples back to level by multiplying by
+  `std_Y`. OLS is scale-invariant and untouched.
+
+### Synthetic Difference-in-Differences (SDID) — Bayesian only
+
+- **Wrapper**: `run_synthetic_did()` in `src/python/run_synthetic_did.py`. Always
+  returns a single-element list (`posterior_type="bayes"`).
+- **Mechanism**: `causalpy.experiments.synthetic_difference_in_differences.SyntheticDifferenceInDifferences`,
+  reusing `to_causalpy_format()`'s wide panel as-is (no new converter needed) — the
+  same shape already used for the main study's CausalPy Synthetic Control. CausalPy's
+  `algorithm()` raises `NotImplementedError` for any non-PyMC model on this class
+  regardless of its `supports_ols=True` class attribute, so the wrapper always
+  constructs `causalpy.pymc_models.SyntheticDifferenceInDifferencesWeightFitter`. ATT
+  is read directly off `result.tau_posterior` (the paper's literal double-difference
+  estimator — a deterministic transform of the fitted unit/time weight posteriors, not
+  `effect_summary()`'s generic SC-style "average impact" statistic, which is a
+  different estimand for this method) via `arviz.hdi`.
+- **Config**: `config/tools.yaml → synthetic_did` (`posteriors: [bayes]`, same
+  `inference`/`sampler`/`convergence`/`retry` structure as `causalpy`).
+- **Standardization**: `wide_df` is standardized per-column (control **and**
+  treated units) on pre-treatment mean/std before fitting, mirroring
+  `run_causalpy.py`'s Synthetic Control wrapper — CausalPy's
+  `SyntheticDifferenceInDifferencesWeightFitter` priors
+  (`sigma_omega`/`sigma_lambda ~ HalfNormal(1)`, `omega0`/`lambda0 ~ Normal(0, 5)`)
+  assume unit-scale data too, and were biasing `tau_posterior` on raw sales-scale
+  panels (a true ATT ≈300 was reported as ≈-43, wrong sign). `tau_posterior` is
+  rescaled back to level by multiplying by the treated unit's own pre-treatment
+  std (assumes a single treated unit, matching this study's actual usage today).
+  This fix reduced but did **not** fully resolve SDID's convergence problems
+  (divergences dropped ~420→~25 post-fix, but `rhat_max` stayed ~2.1) — the
+  funnel-like weight-simplex geometry documented in `config/tools.yaml`'s
+  `synthetic_did` comment remains the primary non-convergence driver.
+
 ## Common result schema
 
 `normalize_result()` maps every method's raw output into:
@@ -174,19 +254,11 @@ To add a method (e.g. one of the planned ones below), follow this checklist:
 
 ## Planned methods (not yet implemented)
 
-- **Difference-in-Differences (DiD)** — simplest baseline; two-period (or
-  event-study) regression comparing treated vs. control average pre/post. Good
-  pedagogical contrast against GeoLift/TBR's donor-weighting approaches — no
-  weighting at all, just a raw control average as the counterfactual.
-- **Panel data fixed effects** — geo and time fixed-effects regression
-  (two-way FE), the natural generalization of DiD to more than 2 periods /
-  groups. Useful for showing how FE assumptions (parallel trends) break down
-  under the outlier (A2) and short-pre-treatment (A4) scenarios.
-- **Synthetic Difference-in-Differences (SDID)** — combines synthetic control
-  donor weighting with DiD's time-demeaning; a natural bridge between GeoLift's
-  augmented SC and DiD's simplicity. Likely available via the `synthdid` R
-  package (no Python implementation) — would follow the subprocess pattern.
-
-When these are added, also consider whether the discussion-prompts section needs
-new questions contrasting the added methods' assumptions against the existing
-three.
+- **Staggered Difference-in-Differences (Borusyak-Jaravel-Spiess imputation)** —
+  available in CausalPy (`causalpy.experiments.staggered_did.StaggeredDifferenceInDifferences`)
+  but deliberately deferred: the current DGP has a single treated geo with one fixed
+  `treatment_start` per scenario (no true staggered rollout across geos/time), so the
+  BJS imputation estimator degenerates to a single-cohort case that mostly overlaps
+  with plain DiD/Panel Regression. Its main unique value — an event-study/dynamic-
+  effects view (`att_event_time_`) — isn't exercised by a single-cohort design.
+  Revisit if the DGP later adds staggered adoption across geos.
