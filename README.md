@@ -81,8 +81,8 @@ The core of the pipeline is `src/python/run_tools.py`. It's a pure Python script
 ### Setup
 
 ```bash
-git clone https://github.com/getrecast/geolift-study.git
-cd geolift-study
+git clone https://github.com/Mari1988/geo-analysis-ensemble.git
+cd geo-analysis-ensemble
 
 # Install dependencies (Python venv + R packages via renv)
 make env
