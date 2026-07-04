@@ -156,3 +156,22 @@ wrapper/config references, the common result schema, and a checklist for adding
 new methods like difference-in-differences, panel fixed effects, or synthetic
 difference-in-differences). Consult and update that file whenever working on this
 notebook or adding a new geo-experiment method to it.
+
+## Ensemble roadmap
+
+`ENSEMBLE_ROADMAP.md` (repo root) is the living plan for the next stage of this
+project: an assumption-aware ensemble that weights the 6+ geo-lift methods
+against each other for a given input panel, instead of running each in
+isolation. It tracks phase-by-phase progress (a Status block + checklist), a
+per-method inventory of diagnostics and their remediation menu (what to
+tweak when an assumption check fails, e.g. pruning a control geo that breaks
+DiD's parallel-trends test), and dated Decision Log / Assumptions Log
+entries for every threshold or modeling choice made along the way.
+
+**Whenever the user refers to "the roadmap," this is the file** — read it
+for current status before proposing next steps, and update it (Progress
+checklist, Decision Log, Assumptions Log) in the *same* change as whatever
+code or notebook work it documents, not as a separate follow-up. This keeps
+it from drifting out of sync with what's actually built, and gives this
+data-correctness-focused project the same explicit-assumptions trail as the
+main study.
