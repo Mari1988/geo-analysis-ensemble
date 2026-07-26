@@ -41,6 +41,11 @@ diagnostics/
 # Panels — 453 MB, reproducible via `make panels`
 /panels/
 
+# Real advertiser data — client-identifying, not ours to commit.
+# Regenerate data/real_prepared/ via src/python/real_data_loader.py against
+# the source files in /Users/mari/Documents/M2/datasets/test_datasets/data/
+/data/
+
 # Backup result files
 results/raw/results_pre_*
 

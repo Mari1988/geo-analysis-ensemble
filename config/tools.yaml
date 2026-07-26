@@ -151,3 +151,42 @@ causalimpact:
     niter: 2000              # MCMC iterations (total, including 10% burn-in → 1800 effective draws)
   call_via: "subprocess"
   script: "src/R/run_causalimpact.R"
+
+# Real-data walkthrough (ENSEMBLE_ROADMAP.md's real-data phase) — config for
+# adapting the 4 tools above to real advertiser CSVs (src/python/real_data_loader.py,
+# real_data_converters.py, notebooks/real_data_walkthrough.ipynb). Not used by
+# run_tools.py's synthetic-study pipeline; the settings above are untouched.
+real_data:
+  causalimpact:
+    nseasons_long_series: 4        # quarter-of-year seasonality (4 quarters x season_duration weeks)
+    season_duration_long_series: 13
+    min_weeks_for_seasonality: 104 # ~2 full years; shorter files use nseasons=1 (disabled) instead
+    # Note: run_causalimpact.R also now aggregates multiple treated locations
+    # into one summed response series unconditionally (not config-gated) --
+    # CausalImpact only supports a single response series, and several real
+    # files have 10+ treated geos (the synthetic study never exercised this
+    # path; all A1-A4 scenarios use n_treated=1).
+  panel_regression:
+    fe_method: "demeaned"          # not "dummies" — real files scale to ~210 geos x 131 weeks;
+                                    # exact for balanced panels (true for all 10 real files)
+    formula: "Y ~ treatment"       # no C(geo)/C(date) — demeaned transform handles both FEs
+  drop_excluded_geos: true         # test_geo_indicator=0 AND control_geo_indicator=0
+  include_imputed_rows: true       # kpi_row_imputed=1 / gap_filled_zero rows kept as-is
+  geo_join_key: "geo_id"           # not geo_name — avoids comma/quoting issues in R subprocess path
+
+# Ensemble roadmap Phase 1 diagnostics (ENSEMBLE_ROADMAP.md) — assumption-satisfaction
+# scoring functions, not yet wired into the main run_tools.py pipeline. See
+# src/python/assumption_diagnostics.py and notebooks/deep_dives/did.ipynb.
+assumption_diagnostics:
+  did:
+    alpha: 0.05                        # significance threshold for the pre-period
+                                        # time x treated-group interaction (parallel-trends
+                                        # test) and the anticipation-effect test
+    outcome_transforms: [level, log]   # run the pre-trend regression on both scales —
+                                        # the DGP is multiplicative, so a pure baseline-level
+                                        # difference (e.g. A2's outlier) can show a spurious
+                                        # trend divergence in levels while being clean in logs
+    anticipation_window_days: 7        # length of the "just before treatment" window compared
+                                        # against an equal-length earlier pre-period window
+    cluster_robust_se: true            # cluster standard errors by geo in the pre-trend
+                                        # regression (repeated geo-day observations are not i.i.d.)

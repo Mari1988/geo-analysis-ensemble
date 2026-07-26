@@ -34,6 +34,8 @@ from src.python.data_converters import (
 from src.python.run_causalpy import run_causalpy
 from src.python.run_google_mm import run_google_mm
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 
 # ── Helpers ────────────────────────────────────────────────────
 
@@ -112,7 +114,7 @@ def run_geolift_subprocess(
 
     try:
         cmd = [
-            "Rscript", "src/R/run_geolift.R",
+            "Rscript", str(REPO_ROOT / "src/R/run_geolift.R"),
             "--input", input_path,
             "--output", output_path,
             "--locations", ",".join(treated_units),
@@ -120,7 +122,9 @@ def run_geolift_subprocess(
             "--treatment_end", str(treatment_end),
             "--alpha", str(alpha),
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=300, cwd=REPO_ROOT
+        )
 
         if result.returncode != 0:
             return {
@@ -128,6 +132,7 @@ def run_geolift_subprocess(
                 "att_level": None, "att_pct": None,
                 "ci_lower": None, "ci_upper": None,
                 "significant": False, "runtime_seconds": 0,
+                "error": result.stderr.strip(),
             }
 
         with open(output_path) as f:
@@ -156,10 +161,14 @@ def run_causalimpact_subprocess(
     try:
         alpha = ci_config["alpha"]
         nseasons = ci_config["model_args"]["nseasons"]
+        # Real-data config (config/tools.yaml real_data.causalimpact) sets this
+        # for quarter-of-year seasonality; absent (synthetic study) defaults to
+        # 1, matching the R script's own prior hardcoded behavior exactly.
+        season_duration = ci_config["model_args"].get("season_duration", 1)
         niter = ci_config["model_args"].get("niter", 1000)
 
         cmd = [
-            "Rscript", "src/R/run_causalimpact.R",
+            "Rscript", str(REPO_ROOT / "src/R/run_causalimpact.R"),
             "--input", input_path,
             "--output", output_path,
             "--locations", ",".join(treated_units),
@@ -167,11 +176,14 @@ def run_causalimpact_subprocess(
             "--treatment_end", str(treatment_end),
             "--alpha", str(alpha),
             "--nseasons", str(nseasons),
+            "--season_duration", str(season_duration),
             "--niter", str(niter),
         ]
         if iteration is not None:
             cmd.extend(["--seed", str(iteration)])
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=300, cwd=REPO_ROOT
+        )
 
         if result.returncode != 0:
             return {
@@ -179,6 +191,7 @@ def run_causalimpact_subprocess(
                 "att_level": None, "att_pct": None,
                 "ci_lower": None, "ci_upper": None,
                 "significant": False, "runtime_seconds": 0,
+                "error": result.stderr.strip(),
             }
 
         with open(output_path) as f:

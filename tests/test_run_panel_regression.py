@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.python.data_converters import to_panel_regression_format
 from src.python.run_panel_regression import run_panel_regression
@@ -62,6 +63,56 @@ def test_run_panel_regression_schema_and_recovery():
         assert abs(r.att_level - TRUE_EFFECT) < 60.0
 
 
+DEMEANED_CONFIG = {
+    **TEST_CONFIG,
+    "formula": "Y ~ treatment",
+    "fe_method": "demeaned",
+    "posteriors": ["ols"],
+}
+
+
+def test_demeaned_matches_dummies_after_df_correction():
+    """fe_method="demeaned" (real-data config, ENSEMBLE_ROADMAP.md) must
+    recover the same point estimate as "dummies" for a balanced panel, and
+    -- the actual point of the manual df_resid correction in
+    run_panel_regression.py's _run_ols -- the same standard error/CI/p-value
+    too, not just a similar one. Without the correction, statsmodels' own
+    df_resid on the demeaned design matrix (which only has an intercept +
+    treatment column) doesn't account for the fixed effects' degrees of
+    freedom, making SEs anti-conservative.
+    """
+    df, treated_units, treatment_start = _make_panel(n_geos=6, n_days=30)
+    panel_df = to_panel_regression_format(df, treated_units, treatment_start=treatment_start)
+
+    dummies_config = {**TEST_CONFIG, "posteriors": ["ols"]}
+    dummies_result = run_panel_regression(panel_df, config=dummies_config, iteration=1)[0]
+    demeaned_result = run_panel_regression(panel_df, config=DEMEANED_CONFIG, iteration=1)[0]
+
+    assert demeaned_result.att_level == pytest.approx(dummies_result.att_level, rel=1e-6)
+    assert demeaned_result.ci_lower_level == pytest.approx(dummies_result.ci_lower_level, rel=1e-4)
+    assert demeaned_result.ci_upper_level == pytest.approx(dummies_result.ci_upper_level, rel=1e-4)
+    assert demeaned_result.p_value == pytest.approx(dummies_result.p_value, rel=1e-3)
+
+
+def test_demeaned_scales_to_large_panel():
+    """Real files run up to ~210 geos x 131 weeks; "dummies" mode's
+    O(n_geos + n_dates) dummy columns should not be required to get a
+    result at that scale -- confirms "demeaned" runs and recovers the
+    effect on a panel too large to comfortably dummy-expand in this test.
+    """
+    df, treated_units, treatment_start = _make_panel(n_geos=200, n_days=120)
+    panel_df = to_panel_regression_format(df, treated_units, treatment_start=treatment_start)
+
+    result = run_panel_regression(panel_df, config=DEMEANED_CONFIG, iteration=1)[0]
+
+    assert not np.isnan(result.att_level)
+    assert result.ci_lower_level <= result.att_level <= result.ci_upper_level
+    assert abs(result.att_level - TRUE_EFFECT) < 60.0
+    assert result.runtime_seconds < 5.0
+
+
 if __name__ == "__main__":
     test_run_panel_regression_schema_and_recovery()
+    test_demeaned_matches_dummies_after_df_correction()
+    test_demeaned_scales_to_large_panel()
     print("All tests passed.")

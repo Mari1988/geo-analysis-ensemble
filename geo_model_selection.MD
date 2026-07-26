@@ -19,6 +19,140 @@ Implemented in the notebook: **GeoLift**, **Google Matched Markets (TBR)**,
 notebook for now (it's covered in the full study; its longer runtime doesn't fit
 a single-draw walkthrough as naturally as the other CausalPy methods).
 
+**Per-method deep dives live separately**: `ENSEMBLE_ROADMAP.md`'s Phase 1
+assumption/diagnostic work ships as its own notebook series under
+`notebooks/deep_dives/` — one notebook per method covering its identifying
+assumption(s), tunable DGP parameters, and diagnostic scoring functions
+(`src/python/assumption_diagnostics.py`) in depth, starting with
+`did.ipynb`. This notebook (`tool_comparison_walkthrough.ipynb`) keeps its
+original role: a single cross-method comparison, not a per-method deep dive.
+
+## Real-data walkthrough
+
+`notebooks/real_data_walkthrough.ipynb` is a separate, parallel notebook that runs
+GeoLift, Google Matched Markets, CausalImpact, and Panel Regression (TWFE) against
+**10 real advertiser geo-lift test exports** instead of synthetic panels, grouped
+into three test-design buckets: Holdout, Scale, Activation (from each file's
+`test_type` column — see below). It's a first pass, tracked as a parallel track in
+`ENSEMBLE_ROADMAP.md` (prerequisite for eventually running Phase 1's assumption
+diagnostics on real data instead of only A1-A4). This section documents what's
+different from the synthetic notebook above; consult `ENSEMBLE_ROADMAP.md`'s
+Decision Log / Assumptions Log for the full rationale behind each choice.
+
+### Source data and schema
+
+All 10 files (client-identifying, not committed — see `.gitignore`'s `/data/`
+entry) share one 42-column export schema: one row per (geo, week), DMA-level
+geos, with `test_geo_indicator`/`control_geo_indicator` (static per geo; a geo
+with both `=0` is an "excluded/buffer" geo, present in 6/10 files), a static
+per-file `test_type` (Holdout/Scale/Activation), `test_period_indicator`
+(0=pre/1=test), `kpi_value` (the outcome), and `test_start_date`/`test_end_date`.
+
+**`test_type` is authoritative over the filename**: 3 of the 10 filenames disagree
+with their own `test_type` column value —
+`client10109_test125_cell256_Meta_and_YouTube_-_Holdout_and_Scale_Adwords_Brand_Video_-_ScaleUp.csv`
+(`test_type=Scale`),
+`client10205_test325_cell559_Oct2025_Geospatial_ActivationTest_Instagram_Facebook_Prospecting_-_ScaleUp.csv`
+(`test_type=Scale`), and
+`client10226_test424_cell703_MultiChannel_Scaleup_zip_Facebook_Meta_Prospecting_Retargeting_Demand_gen_NB-_Activat.csv`
+(`test_type=Activation`, and its filename's "zip" claim about geo granularity is
+also wrong — the data says DMA like every other file).
+
+### `src/python/real_data_loader.py`
+
+`load_real_dataset(csv_path)` returns `(panel_df, meta)`:
+- `panel_df`: canonical shape for modeling — `geo` (=`geo_id`, the canonical join
+  key — see below), `date` (real calendar date), `date_idx` (1-indexed rank over
+  the file's own sorted unique dates — no synthetic anchor-date trick needed, real
+  files already carry genuine dates), `Y` (=`kpi_value`), `treated` (bool).
+  Excluded/buffer geos are dropped entirely (user-confirmed).
+- `meta` (`RealDataMeta`): `treated_units`/`control_units`/`excluded_units`,
+  `treatment_start`/`treatment_end` (integer `date_idx`, derived from
+  `test_period_indicator` and cross-checked against `test_start_date`/
+  `test_end_date` — `period_indicator_mismatches` reports any disagreement; all 10
+  files currently have zero), `scenario_bucket`, `geo_name_map` (display only),
+  and diagnostics (`imputed_row_pct`, `negative_kpi_row_count`, `n_weeks`, etc.).
+- Also writes a **prepared CSV** per file to `data/real_prepared/` (gitignored):
+  all original rows (including excluded geos, flagged via `excluded_geo` rather
+  than dropped) plus the derived `geo`/`date_idx`/`treatment_start_idx`/
+  `treatment_end_idx` columns, specifically so these can be inspected/tested
+  independently of any notebook or loader code.
+
+**`geo_id`, not `geo_name`, is the canonical key** end-to-end: `geo_name` values
+contain commas/punctuation (e.g. `"Portland-Auburn,ME"`) that risk CSV-quoting
+bugs in the R subprocess path and get silently mangled by `run_causalimpact.R`'s
+`make.names()` sanitization. `geo_name` is retained only as a display label.
+
+### `src/python/real_data_converters.py`
+
+Real-data-native converters for GeoLift/CausalImpact/Google MM — simpler than
+`data_converters.py`'s synthetic-study converters since there's no fake anchor
+date to manufacture:
+- `to_geolift_format_real(panel_df)` → `location`, `date` ("yyyy-mm-dd" string), `Y`.
+- `to_causalimpact_format_real(panel_df)` → `geo`, `date`, `Y` (matches
+  `run_causalimpact.R`'s required columns directly).
+- `to_google_mm_format_real(panel_df, treated_units, treatment_start)` → `date`
+  (already datetime), `geo`, `response`, `period`, `group`, `cost=0.0`.
+- Panel Regression reuses `data_converters.to_panel_regression_format` directly
+  (no real-data-specific version needed — confirmed no synthetic-only assumptions
+  in that function).
+
+### What changed in the tool wrappers themselves
+
+- **`src/R/run_causalimpact.R`**: gained a `--season_duration` CLI arg (default
+  `"1"`, so `run_tools.py`'s synthetic-study calls are unaffected) enabling
+  quarter-of-year seasonality (`nseasons=4, season_duration=13`) on real weekly
+  data with enough history. Also now **aggregates multiple treated locations into
+  a single summed response series** before fitting — CausalImpact's `data`
+  argument only supports one response series; selecting multiple treated columns
+  as leading columns (the old behavior) would have silently fed the 2nd..Nth
+  treated geo into the model as control covariates. This path was never exercised
+  by the synthetic study (`panel_dgp.py`'s `SCENARIOS` all use `n_treated=1`) but
+  several real files have 10-56 treated geos. This is a general bug fix, not a
+  real-data-only special case.
+- **`src/python/run_panel_regression.py`**: real data uses `fe_method="demeaned"`
+  (`config/tools.yaml → real_data.panel_regression`) instead of `"dummies"` — the
+  installed CausalPy already supports both natively
+  (`causalpy/experiments/panel_regression.py`'s `Literal["dummies", "demeaned"]`),
+  exact for balanced panels (true for all 10 real files). This surfaced a real bug
+  in the wrapper's OLS refit: `sm.OLS(y, X).fit()` on the demeaned design matrix
+  only sees an intercept + treatment column, so its own `df_resid` doesn't
+  subtract the degrees of freedom the demeaning transform itself consumed —
+  standard errors were anti-conservative (confirmed: flipped a p=0.048
+  "significant" result to the correct p=0.050 "not significant" on a real 209-geo
+  file, matching `"dummies"` mode exactly once corrected). Fixed with a manual
+  `df_resid` correction applied only under `fe_method="demeaned"`; `"dummies"`
+  mode (used by the synthetic study) is untouched.
+
+### Result schema — real data has no ground truth
+
+Unlike the synthetic study's `normalize_result()` (which uses `compute_att.py`'s
+`true_att_level`/`true_cf_mean` from the DGP's `Y_counterfactual` to compute a
+unified `att_pct` and `covered` field, identical denominator across all tools),
+real data has no ground truth to normalize against. `notebooks/real_data_walkthrough.ipynb`'s
+schema instead reports:
+
+| Field | Meaning |
+|---|---|
+| `att_level` | point estimate, level scale — **the only field comparable across all 4 methods** |
+| `att_pct_native` | that tool's own `att_level / avg_cf`, where `avg_cf` is *that tool's own* fitted/predicted counterfactual (GeoLift/CausalImpact/Google MM only — confirmed by reading each wrapper directly) |
+| `att_pct_native_definition` | short string documenting what `att_pct_native` is actually against, since it differs per tool |
+| `ci_lower_level`/`ci_upper_level`/`ci_width` | CI bounds, level scale |
+| `significant` | tool's own significance flag (CI excludes zero) |
+| `runtime_seconds` | wall-clock time |
+
+`att_pct_native` is **explicitly not comparable across tools** as a unified
+percentage — there is no shared denominator without a true counterfactual. Panel
+Regression (TWFE) has no native `att_pct` at all (its formula yields a level
+coefficient directly) — left blank rather than backed into an invented
+pre-period-baseline denominator (an approach considered and rejected on review;
+see `ENSEMBLE_ROADMAP.md`'s Decision Log). There is no `covered` field.
+
+Panel Regression also runs **OLS only** in this first pass (no Bayesian
+posterior) — confirmed the Bayesian backend converges fine under
+`fe_method="demeaned"` too, but OLS-only keeps this first walkthrough fast and
+avoids MCMC convergence tuning distracting from the first look at real data.
+
 ## Data generating process
 
 `src/python/panel_dgp.py` is a Python port of the DGP in `src/R/generate_panels.R`,
@@ -127,6 +261,62 @@ into a common schema before comparison — see **Common result schema** below.
   by `std_y` (no mean added back — it's a group×period contrast). OLS is
   scale-invariant and untouched. See the "CausalPy Bayesian wrappers must
   standardize before fitting" note in `CLAUDE.md`.
+
+#### Assumptions & Diagnostics
+
+DiD's core identifying assumption is **parallel trends**: absent treatment,
+the treated geo and controls would have moved together. Three diagnostics
+live in `src/python/assumption_diagnostics.py` (Phase 1 of
+`ENSEMBLE_ROADMAP.md`; not yet wired into the main `run_tools.py` pipeline),
+worked through in depth in `notebooks/deep_dives/did.ipynb` and validated in
+`tests/test_assumption_diagnostics.py`. All three run on the canonical daily
+panel's pre-period rows directly (`date < treatment_start`) — the DiD
+converter's 2-period collapse (`to_diff_in_diff_format`) has no
+within-pre-period time axis to test against.
+
+- **`did_parallel_trends_test(df, treated_units, treatment_start, alpha, outcome_transform)`**
+  — regresses pre-period `Y` (or `log(Y)`) on `time * treated_group`; the
+  interaction coefficient is the pre-period trend divergence. Significance
+  comes from a **placebo permutation test** (each control geo, in turn,
+  treated as a placebo-treated unit against the rest), not the regression's
+  own asymptotic p-value — with exactly one real treated geo per panel, an
+  asymptotic cluster-robust p-value here had an empirically-confirmed
+  33-50% false-positive rate at a nominal 5% level (the "few treated
+  clusters" problem in DiD inference). The permutation approach mirrors
+  GeoLift's own placebo/conformal p-value and is well-calibrated in the same
+  check. Consequence: it inherits GeoLift's structural **resolution floor**
+  `1/(n_control_geos + 1)` — with this study's A3 (9 controls), the floor is
+  0.10, above `alpha=0.05`, so this test can never flag a violation on A3
+  regardless of the true divergence size.
+- **`did_residual_diagnostics(df, treated_units, treatment_start, outcome_transform)`**
+  — Durbin-Watson (mean of per-geo statistics, to avoid contaminating the
+  series at geo boundaries) and Breusch-Pagan, on the same pre-trend
+  regression's residuals. Descriptive/heuristic, like GeoLift's own DW-style
+  check, not a strict hypothesis test given the DGP's AR(1) noise structure.
+- **`did_anticipation_effect_test(df, treated_units, treatment_start, window_days, alpha)`**
+  — Welch's t-test comparing the treated-minus-control gap in the
+  `window_days` immediately before treatment against the rest of the
+  pre-period; flags a suspicious pre-treatment trend break.
+
+**Config**: `config/tools.yaml → assumption_diagnostics.did` (`alpha: 0.05`,
+`outcome_transforms: [level, log]` — both are run by default since the DGP
+is multiplicative and a level-only test would flag any panel with
+heterogeneous geo baselines, not just deliberately outlier ones;
+`anticipation_window_days: 7`; `cluster_robust_se: true`, used for the
+pre-trend regression's descriptive `interaction_se` only, not for the
+violation decision).
+
+**Validated behavior on A1-A4** (see `tests/test_assumption_diagnostics.py`
+and `notebooks/deep_dives/did.ipynb` for the full walkthrough): A1 passes
+cleanly in both transforms; A2 (5x outlier baseline) flags a violation in
+levels but not logs — the concrete case behind the remediation menu's
+"trends parallel in logs but not levels" row below; A3 passes but hits its
+resolution floor rather than genuinely confirming the assumption; A4 passes
+with visibly lower power (larger descriptive `interaction_se`) than A1.
+Residual DW sits well below 2 on all four scenarios (structural AR(1) noise
+in the DGP); the anticipation-effect test is a clean true negative
+everywhere (the DGP has no anticipation mechanism). Not yet validated on any
+panel with more than one treated geo.
 
 ### Panel Regression — two-way FE via dummies, OLS + Bayesian
 

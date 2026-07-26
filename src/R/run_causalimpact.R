@@ -4,7 +4,14 @@
 # CLI interface:
 #   Rscript run_causalimpact.R --input panel.csv --output result.json \
 #     --locations "City 11" --treatment_start 91 --treatment_end 105 \
-#     --alpha 0.05 --nseasons 7
+#     --alpha 0.05 --nseasons 7 --season_duration 1
+#
+# --season_duration defaults to 1 (matching the synthetic study's daily/
+# day-of-week seasonality, unchanged). Real weekly-cadence data with >= ~2
+# years of history can instead pass --nseasons 4 --season_duration 13 for
+# quarter-of-year seasonality (4 quarters x 13 weeks/quarter ~= 52-week
+# annual cycle) -- see config/tools.yaml's real_data.causalimpact section
+# and ENSEMBLE_ROADMAP.md's Assumptions Log.
 #
 # Input:  long-format CSV with columns: geo, date, Y (integer dates)
 # Output: JSON with att_level, att_pct, ci_lower, ci_upper, p_value, etc.
@@ -33,12 +40,13 @@ treatment_start <- as.integer(parse_arg("--treatment_start", "91"))
 treatment_end <- as.integer(parse_arg("--treatment_end", "105"))
 alpha <- as.numeric(parse_arg("--alpha", "0.05"))
 nseasons <- as.integer(parse_arg("--nseasons", "7"))
+season_duration <- as.integer(parse_arg("--season_duration", "1"))
 seed <- as.integer(parse_arg("--seed", NA))
 niter <- as.integer(parse_arg("--niter", "1000"))
 
 if (is.null(input_file) || is.null(output_file) || is.null(locations_str)) {
   cat("Usage: Rscript run_causalimpact.R --input <csv> --output <json> --locations <comma-separated>\n")
-  cat("  [--treatment_start 91] [--treatment_end 105] [--alpha 0.05] [--nseasons 7] [--seed NA] [--niter 1000]\n")
+  cat("  [--treatment_start 91] [--treatment_end 105] [--alpha 0.05] [--nseasons 7] [--season_duration 1] [--seed NA] [--niter 1000]\n")
   quit(status = 1)
 }
 
@@ -70,9 +78,23 @@ colnames(wide) <- col_names
 # Sort by date (rows = time points)
 wide <- wide[order(wide$date), ]
 
-# Reorder columns: treated geo first, then controls alphabetically
 control_names <- sort(setdiff(col_names[col_names != "date"], locations))
-wide <- wide[, c(locations, control_names)]
+
+# CausalImpact's data argument only supports ONE response series (column 1);
+# every other column is treated as a control covariate. With multiple
+# treated locations, selecting them all as leading columns would silently
+# feed the 2nd..Nth treated geo into the model as if they were controls --
+# wrong, not just imprecise. This path was never exercised by the synthetic
+# study (all A1-A4 scenarios use n_treated=1 -- see panel_dgp.py's SCENARIOS)
+# but real advertiser tests commonly treat many geos at once (up to 56 in
+# this study's real datasets), so aggregate multiple treated locations into
+# a single summed response series before proceeding.
+if (length(locations) > 1) {
+  treated_sum <- rowSums(wide[, locations, drop = FALSE])
+  wide <- cbind(data.frame(treated_aggregate = treated_sum), wide[, control_names, drop = FALSE])
+} else {
+  wide <- wide[, c(locations, control_names)]
+}
 
 # Sanitize column names: bsts (CausalImpact's engine) parses column names
 # as R expressions, so spaces cause parse errors (e.g., "City 11" → error).
@@ -91,7 +113,7 @@ result_json <- tryCatch({
   model.args <- list(
     niter = niter,
     nseasons = nseasons,
-    season.duration = 1
+    season.duration = season_duration
   )
 
   # Set seed for MCMC reproducibility (matches CausalPy's per-iteration seeding)

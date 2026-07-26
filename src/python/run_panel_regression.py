@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """
-CausalPy PanelRegression wrapper — two-way fixed effects via dummies.
+CausalPy PanelRegression wrapper — two-way fixed effects via dummies or
+demeaning (`config["fe_method"]`; see CausalPy's own
+`Literal["dummies", "demeaned"]`).
 
 Emits two posterior_type rows per panel:
   - ols:   sklearn LinearRegression backend; treatment coefficient extracted
            via statsmodels.OLS on CausalPy's own design matrix (CausalPy
-           has no built-in effect_summary() for this class)
+           has no built-in effect_summary() for this class). Under
+           `fe_method="demeaned"`, statsmodels only sees the demeaned design
+           matrix, so its own df_resid doesn't account for the fixed
+           effects' degrees of freedom -- corrected manually, see `_run_ols`.
   - bayes: PyMC LinearRegression backend; treatment coefficient extracted
            from the `beta` posterior, HDI via arviz
 
@@ -22,6 +27,7 @@ import causalpy as cp
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
+from scipy import stats
 from sklearn.linear_model import LinearRegression
 
 TREATMENT_COEF_NAME = "treatment"
@@ -83,8 +89,30 @@ def _run_ols(panel_df: pd.DataFrame, config: dict) -> PanelRegressionResult:
         sm_res = sm.OLS(y, X).fit()
 
         att_level = float(sm_res.params[idx])
-        ci_lower, ci_upper = sm_res.conf_int(alpha=alpha)[idx]
-        p_value = float(sm_res.pvalues[idx])
+        se = float(sm_res.bse[idx])
+        df_resid = float(sm_res.df_resid)
+
+        if config["fe_method"] == "demeaned":
+            # sm.OLS() only sees the already-demeaned design matrix (just the
+            # intercept + treatment column), so its own df_resid = N - 2 does
+            # NOT subtract the degrees of freedom the demeaning transform
+            # itself consumed -- (n_geos - 1) unit means + (n_dates - 1) time
+            # means. Left uncorrected, SEs are systematically too small
+            # (anti-conservative), which can flip significance right at the
+            # alpha boundary. "dummies" mode doesn't need this: its design
+            # matrix includes the FE dummy columns directly, so statsmodels'
+            # own df_resid already accounts for them correctly.
+            n_geos = panel_df["geo"].nunique()
+            n_dates = panel_df["date"].nunique()
+            df_resid_corrected = df_resid - (n_geos - 1) - (n_dates - 1)
+            se = se * np.sqrt(df_resid / df_resid_corrected)
+            df_resid = df_resid_corrected
+
+        t_crit = stats.t.ppf(1 - alpha / 2, df_resid)
+        ci_lower = att_level - t_crit * se
+        ci_upper = att_level + t_crit * se
+        t_stat = att_level / se
+        p_value = float(2 * (1 - stats.t.cdf(abs(t_stat), df_resid)))
 
         elapsed = time.time() - start_time
         return PanelRegressionResult(
